@@ -234,7 +234,8 @@ async function loadData() {
                 .select('*, public_talk_outlines(topic)')
                 .gte('meeting_date', today)
                 .lte('meeting_date', oneYearLater)
-                .order('meeting_date', { ascending: true });
+                .order('meeting_date', { ascending: true })
+                .order('created_at', { ascending: true });
 
             if (error) throw error;
             currentSchedules = data || [];
@@ -288,29 +289,34 @@ async function displayWeek(index, triggerLoading = true) {
         if (error) throw error;
         currentSchedules = data;
 
-        // 해당 주차의 주말 데이터(일요일) 가져오기 추가
+        // 해당 주차의 주말 데이터(토요일/일요일 포함 주간 전체 범위) 가져오기 추가
         window.appState.currentWeekendSchedule = null;
         const range = parseWeekDate(week);
         if (range && range.start) {
-            // 주간 시작일(월요일)에서 6일을 더해 일요일을 계산 (문자열 파싱보다 안전)
-            const d = new Date(range.start);
-            d.setDate(d.getDate() + 6);
-            const endDateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            // 주간 시작일(월요일)부터 종료일(일요일, +6일) 범위로 조회하여 토요일/일요일 주말 집회 모두 지원
+            const startD = new Date(range.start);
+            const endD = new Date(range.start);
+            endD.setDate(endD.getDate() + 6);
+            const startDateStr = `${startD.getFullYear()}-${String(startD.getMonth() + 1).padStart(2, '0')}-${String(startD.getDate()).padStart(2, '0')}`;
+            const endDateStr = `${endD.getFullYear()}-${String(endD.getMonth() + 1).padStart(2, '0')}-${String(endD.getDate()).padStart(2, '0')}`;
 
-            console.log(`[WeekendSync] Target Sunday: ${endDateStr}`);
+            console.log(`[WeekendSync] Target Week Range: ${startDateStr} ~ ${endDateStr}`);
 
-            const { data: weekendData, error: weekendErr } = await supabaseClient
+            const { data: weekendDataList, error: weekendErr } = await supabaseClient
                 .from('public_talks')
                 .select('*, public_talk_outlines(topic)')
-                .eq('meeting_date', endDateStr)
-                .maybeSingle();
+                .gte('meeting_date', startDateStr)
+                .lte('meeting_date', endDateStr)
+                .order('meeting_date', { ascending: true })
+                .order('created_at', { ascending: true });
 
             if (weekendErr) console.error('Weekend fetch error:', weekendErr);
-            if (weekendData) {
-                console.log('[WeekendSync] Found data:', weekendData);
-                window.appState.currentWeekendSchedule = weekendData;
+            if (weekendDataList && weekendDataList.length > 0) {
+                console.log('[WeekendSync] Found data:', weekendDataList);
+                window.appState.currentWeekendSchedule = weekendDataList;
             } else {
-                console.warn(`[WeekendSync] No data found for ${endDateStr}`);
+                console.warn(`[WeekendSync] No data found for ${startDateStr} ~ ${endDateStr}`);
+                window.appState.currentWeekendSchedule = null;
             }
         }
 
@@ -470,66 +476,81 @@ function renderSchedules() {
 
     // --- 주말 집회 요약 섹션 추가 ---
     if (window.appState.currentWeekendSchedule) {
-        const w = window.appState.currentWeekendSchedule;
-        const d = new Date(w.meeting_date);
-        const dateStr = `${d.getMonth() + 1}/${d.getDate()}`;
-        const topic = w.topic || (w.public_talk_outlines?.topic || '');
+        const weekendList = Array.isArray(window.appState.currentWeekendSchedule)
+            ? window.appState.currentWeekendSchedule
+            : [window.appState.currentWeekendSchedule];
 
-        const outlineNoStr = w.outline_no ? String(w.outline_no).trim() : '';
-        const outlineNoPrefix = outlineNoStr ? `(${escapeHtml(outlineNoStr)}) ` : '';
+        if (weekendList.length > 0) {
+            const w = weekendList[0];
+            const d = new Date(w.meeting_date);
+            const dateStr = `${d.getMonth() + 1}/${d.getDate()}`;
 
-        const interpHtml = w.interpreter_name ? `
-            <div class="weekend-summary-row tight-row" style="padding-top:2px; padding-bottom:8px;">
-                <div class="weekend-summary-value">
-                    <span class="interp-tag-prefix">통역 : </span>${formatAssignee(w.interpreter_name)}
+            let talksHtml = '';
+            weekendList.forEach((talk, talkIdx) => {
+                const topic = talk.topic || (talk.public_talk_outlines?.topic || '');
+                const outlineNoStr = talk.outline_no ? String(talk.outline_no).trim() : '';
+                const outlineNoPrefix = outlineNoStr ? `(${escapeHtml(outlineNoStr)}) ` : '';
+
+                const interpHtml = talk.interpreter_name ? `
+                    <div class="weekend-summary-row tight-row" style="padding-top:2px; padding-bottom:4px;">
+                        <div class="weekend-summary-value">
+                            <span class="interp-tag-prefix">통역 : </span>${formatAssignee(talk.interpreter_name)}
+                        </div>
+                    </div>
+                ` : '';
+
+                const talkLabel = talkIdx === 0 ? '공개 강연' : `추가 강연 (봉사 등)`;
+                const topBorderStyle = talkIdx > 0 ? 'border-top:1px dashed var(--gray-300); margin-top:6px; padding-top:4px;' : '';
+
+                talksHtml += `
+                    <div class="weekend-summary-row tight-row" style="border-bottom:none; padding-bottom:0; ${topBorderStyle}">
+                        <div class="weekend-summary-label">${talkLabel}</div>
+                    </div>
+                    <div class="weekend-topic-row tight-row">
+                        ${outlineNoPrefix}${escapeHtml(topic)}
+                    </div>
+                    <div class="weekend-summary-row tight-row" style="${talk.interpreter_name ? 'border-bottom:none; padding-bottom:2px;' : ''}">
+                        <div class="weekend-summary-value">
+                            ${formatAssignee(talk.speaker)} ${talk.congregation ? `(${escapeHtml(talk.congregation)})` : ''}
+                        </div>
+                    </div>
+                    ${interpHtml}
+                `;
+            });
+
+            const isSL = (window.appState.congregationType || localStorage.getItem('CONGREGATION_TYPE')) === 'sign_language';
+            const readerRowHtml = !isSL ? `
+                <div class="weekend-summary-row">
+                    <div class="weekend-summary-label">낭독</div>
+                    <div class="weekend-summary-value">${formatAssignee(w.bible_reader)}</div>
+                </div>
+            ` : '';
+
+            html += `
+            <div class="weekend-summary-box">
+                <div class="weekend-summary-head">${dateStr} 주말 집회 계획표 ${w.is_confirmed ? '<span class="badge-interp">SL확정</span>' : ''}</div>
+                
+                <div class="weekend-summary-row">
+                    <div class="weekend-summary-label">사회자 및 시작 기도</div>
+                    <div class="weekend-summary-value">${formatAssignee(w.chairman)}</div>
+                </div>
+                
+                ${talksHtml}
+
+                <div class="weekend-summary-row">
+                    <div class="weekend-summary-label">파수대</div>
+                    <div class="weekend-summary-value">${formatAssignee(w.reader)}</div>
+                </div>
+
+                ${readerRowHtml}
+                
+                <div class="weekend-summary-row thick-border">
+                    <div class="weekend-summary-label">마치는 기도</div>
+                    <div class="weekend-summary-value">${formatAssignee(w.prayer)}</div>
                 </div>
             </div>
-        ` : '';
-
-        const isSL = (window.appState.congregationType || localStorage.getItem('CONGREGATION_TYPE')) === 'sign_language';
-        const readerRowHtml = !isSL ? `
-            <div class="weekend-summary-row">
-                <div class="weekend-summary-label">낭독</div>
-                <div class="weekend-summary-value">${formatAssignee(w.bible_reader)}</div>
-            </div>
-        ` : '';
-
-        html += `
-        <div class="weekend-summary-box">
-            <div class="weekend-summary-head">${dateStr} 주말 집회 계획표 ${w.is_confirmed ? '<span class="badge-interp">SL확정</span>' : ''}</div>
-            
-            <div class="weekend-summary-row">
-                <div class="weekend-summary-label">사회자 및 시작 기도</div>
-                <div class="weekend-summary-value">${formatAssignee(w.chairman)}</div>
-            </div>
-            
-            <div class="weekend-summary-row tight-row" style="border-bottom:none; padding-bottom:0;">
-                <div class="weekend-summary-label">공개 강연</div>
-            </div>
-
-            <div class="weekend-topic-row tight-row">
-                ${outlineNoPrefix}${escapeHtml(topic)}
-            </div>
-
-            <div class="weekend-summary-row tight-row" style="${w.interpreter_name ? 'border-bottom:none; padding-bottom:2px;' : ''}">
-                <div class="weekend-summary-value">
-                    ${formatAssignee(w.speaker)} (${escapeHtml(w.congregation)})
-                </div>
-            </div>
-            ${interpHtml}
-            <div class="weekend-summary-row">
-                <div class="weekend-summary-label">파수대</div>
-                <div class="weekend-summary-value">${formatAssignee(w.reader)}</div>
-            </div>
-
-            ${readerRowHtml}
-            
-            <div class="weekend-summary-row thick-border">
-                <div class="weekend-summary-label">마치는 기도</div>
-                <div class="weekend-summary-value">${formatAssignee(w.prayer)}</div>
-            </div>
-        </div>
-        `;
+            `;
+        }
     }
 
     html += `</div>`; // position:relative wrapper 닫기
